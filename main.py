@@ -31,9 +31,26 @@ Method (fixed hand-built score, no fitting per snapshot):
     is below -0.010, the week is a nothing-broke-out week and the answer
     is the empty list. Top-candidate scores do not separate empty weeks,
     so no second condition is used.
-  * Answer length adapts to the week: 10 when the median slope is above
-    0.015 (viral), 7 when it is above 0.003 or at least 6 candidates score
-    above 4.0, else 4.
+  * Answer length (iter-3, H2: position-aware list length, entry
+    structure): the fixed score is mapped to a breakout probability with
+    Platt scaling, fitted once offline on the pooled eligible games of
+    the 12 public practice weeks only (see PLATT_* constants below).
+    Let E[B] be the sum of those probabilities over ALL eligible games
+    in the snapshot, N4 the number of ranked candidates scoring above
+    4.0, P1/P3 the Platt probabilities of the 1st/3rd ranked candidates,
+    and k0 = max(1, round(E[B])). Then:
+      - if N4 <= 4: k = min(k0, 2)  (few strong games: hits sit at
+        ranks 1-2, listing more only dilutes);
+      - else if N4 >= 7 AND P3 >= 0.7*P1: k = max(k0, plateau), where
+        plateau is the largest rank r (<= 10) whose score is >= 0.7
+        times the top-ranked candidate's score, read off that week's
+        own ranked score list (adaptive floor: no fixed lower bound);
+      - otherwise: k = k0.
+    k = min(k, 10, len(ranked)); the answer is the top-k ranked
+    candidates. The iter-2 rule (count + fixed min(7, N4) floor) is
+    superseded: the floor overfits p01/p02 (SINTETIS FAIL 64/96) and
+    dropping it breaks real p04 (DEV 92/100). The ranking, score,
+    weights, filters, and empty-week gate are unchanged.
 
 Deterministic: no randomness, no clock, no network; ties break by id.
 """
@@ -55,6 +72,31 @@ SLOPE_CAP = 0.3
 YOUNG_AGE = 4
 TARGET_VISITS = 100000
 ELIGIBLE_VISITS = 25000
+
+# Platt calibration of the fixed score (iter-2 H1, reused by iter-3 H2).
+# Fitted once offline by maximum likelihood (plain logistic regression on
+# the standardised score, no target smoothing) on the pooled eligible games
+# of the 12 public practice weeks p01-p12 ONLY (n = 2,325 eligible games,
+# 68 breakouts).
+#   PLATT_MU    = mean of the score over those games        = -1.7923
+#   PLATT_SIGMA = population std of the score over them     =  3.0395
+#   PLATT_A, PLATT_B = logistic coefficients on z = (s - mu) / sigma.
+# P = 1 / (1 + exp(-(a*z + b))). The constants are plain literals fitted
+# offline; the shipped program fits nothing at runtime.
+PLATT_A = 1.5355
+PLATT_B = -4.7933
+PLATT_MU = -1.7923
+PLATT_SIGMA = 3.0395
+
+
+def platt_prob(score):
+    """Calibrated breakout probability for one fixed score."""
+    z = (score - PLATT_MU) / PLATT_SIGMA
+    u = PLATT_A * z + PLATT_B
+    if u >= 0:
+        return 1.0 / (1.0 + math.exp(-u))
+    e = math.exp(u)
+    return e / (1.0 + e)
 
 
 def theil_sen(xs, ys):
@@ -164,14 +206,45 @@ def rank_snapshot(snapshot):
     ranked = sorted(
         cands, key=lambda g: (-feats[g["id"]]["score"], g["id"])
     )
-    if med_slope > VIRAL_SLOPE:
-        k = 10
-    elif med_slope > QUIET_SLOPE or sum(
-        1 for g in ranked if feats[g["id"]]["score"] > HIGH_SCORE
-    ) >= 6:
-        k = 7
+    if not ranked:
+        return []
+    # H2 (iter-3): position-aware list length. E[B] is the sum of
+    # Platt-calibrated breakout probabilities over ALL eligible games
+    # (not just candidates); N4 counts ranked candidates above
+    # HIGH_SCORE; P1/P3 are the Platt probabilities of the 1st/3rd
+    # ranked candidates. The fixed min(7, N4) floor of iter-2 is GONE,
+    # replaced by the adaptive plateau: the largest rank r <= 10 whose
+    # score is >= 0.7 times the top-ranked candidate's score, read off
+    # this week's own ranked score list. The median-slope buckets
+    # (VIRAL_SLOPE / QUIET_SLOPE) stay superseded; their constants
+    # above are kept at their iter-1 values, unchanged.
+    e_b = sum(platt_prob(f["score"]) for f in feats.values())
+    k0 = max(1, round(e_b))
+    n4 = sum(1 for g in ranked if feats[g["id"]]["score"] > HIGH_SCORE)
+    if n4 <= 4:
+        # Short branch: few strong games, hits sit at ranks 1-2.
+        k = min(k0, 2)
+    elif n4 >= 7:
+        p1 = platt_prob(feats[ranked[0]["id"]]["score"])
+        p3 = platt_prob(feats[ranked[2]["id"]]["score"])
+        if p3 >= 0.7 * p1:
+            # Flat-top extension: adaptive floor from this week's own
+            # score plateau (walk down the ranked scores while each is
+            # >= 0.7 * the top score; plateau is the last rank passed).
+            top = feats[ranked[0]["id"]]["score"]
+            threshold = 0.7 * top
+            plateau = 0
+            for g in ranked[:10]:
+                if feats[g["id"]]["score"] >= threshold:
+                    plateau += 1
+                else:
+                    break
+            k = max(k0, plateau)
+        else:
+            k = k0
     else:
-        k = 4
+        k = k0
+    k = min(k, 10, len(ranked))
     return [g["id"] for g in ranked[:k]]
 
 
