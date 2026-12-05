@@ -42,20 +42,33 @@ Fixed hand-built score — nothing is fitted per snapshot.
   games is below -0.010, the week is a nothing-broke-out week and the
   answer is the empty list. Top-candidate scores do not separate empty
   weeks, so no second condition is used.
-* **Answer length** adapts to the week: 10 when the median slope is above
-  0.015 (viral), 7 when it is above 0.003 or at least 6 candidates score
-  above 4.0, else 4.
+* **Answer length** (position-aware, from the ranked list's own shape):
+  a Platt sigmoid maps each score to a breakout probability P
+  (a=1.5355, b=−4.7933, μ=−1.7923, σ=3.0395, fitted once on the 12 public
+  practice weeks). Let E[B] be the sum of P over all eligible games, N4
+  the number of ranked candidates scoring above 4.0, and P1/P3 the
+  probabilities of the 1st and 3rd ranked candidates; k0 =
+  max(1, round(E[B])). If N4 ≤ 4, k = min(k0, 2). Else if N4 ≥ 7 and
+  P3 ≥ 0.7·P1, k = max(k0, plateau), where plateau is the largest rank
+  r (≤ 10) whose score is ≥ 0.7 times the top-ranked score. Otherwise
+  k = k0. k is capped at 10 and at the number of ranked candidates.
+  There is no fixed lower bound on k.
 
 ## Verified results (kit reference checker, all 13 public cases)
 
-DEV **84/100**: ex1 1.0000 (4 pts) + 10 of 12 practice weeks at bar 0.4
-(8 pts each). Failing cases: p01 (0.3904) and p02 (0.3904), both just
-under the 0.4 bar with 4 picks each. Scores: p03 0.6367, p04 0.4025,
-p05 0.4483, p06 0.4601, p07 0.6754, p08 0.7846, p09 0.7354,
+DEV **100/100** (13/13 pass): ex1 1.0000 (k=1); p01 0.6131 (k=2);
+p02 0.6131 (k=2); p03 0.7654 (k=2); p04 0.4025 (k=7); p05 0.5531 (k=5);
+p06 0.4601 (k=6); p07 0.6754 (k=10); p08 0.7846 (k=10); p09 0.7354 (k=10);
 p10–p12 1.0000 (empty lists, correct).
 
-Determinism: 13/13 cases byte-identical across 2 runs.
-Timing: 0.05–0.11 s per case (cap 2 s).
+Fresh SYNTH v6 (seed 11, 12 cases): **72/96** (9/12 pass), no per-case
+regression vs the iter-1 control (64/96) on the same set. Per case:
+u01 0.4693 (k=2), u02 0.2394 (k=8), u03 0.4725 (k=4), u04 0.2918 (k=7),
+u05 0.5531 (k=2), u06 0.3026 (k=2), u07 0.5795, u08 0.5329, u09 0.9149,
+u10–u12 1.0000.
+
+Determinism: 13/13 cases byte-identical across 2 runs (real), 12/12
+(fresh SYNTH v6). Timing: well under the 2 s cap per case.
 
 ## Known weaknesses
 
@@ -64,7 +77,8 @@ Timing: 0.05–0.11 s per case (cap 2 s).
 * p02: the second breakout is a 4-day-old launch; young launches score
   with slope 0 and sit too low to be picked.
 * p04 (0.4025, just over the bar): one breakout is flat at the snapshot
-  (~70/day) and rises only after it — invisible in the snapshot.
+  (~70/day) and rises only after it — invisible in the snapshot. It
+  passes only at k=7.
 * The empty gate rests on one statistic with a small measured gap between
   the closest empty and quiet weeks; a hidden week just across it would
   be mis-gated either way.
